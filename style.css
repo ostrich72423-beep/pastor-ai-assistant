@@ -149,3 +149,24 @@ textarea{min-height:260px;line-height:1.6;resize:vertical}
 [hidden]{display:none!important}
 body{margin:0}
 :root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+
+/* 今日清單 */
+.agenda{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:12px 0}
+.agenda-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.agenda-head h2{font-size:1.05rem;margin:0}
+#agenda-date,#agenda-count{color:var(--muted);font-size:.85rem}
+#agenda-count{margin-left:auto}
+.agenda-list{list-style:none;margin:8px 0 0;padding:0}
+.agenda-list li{display:flex;align-items:center;border-top:1px solid var(--line)}
+.agenda-list li:first-child{border-top:0}
+.agenda-list label{display:flex;align-items:center;gap:10px;flex:1;padding:9px 2px;min-height:44px;cursor:pointer}
+.agenda-list input[type=checkbox]{width:20px;height:20px;accent-color:var(--accent);flex:none}
+.a-time{color:var(--accent);font-variant-numeric:tabular-nums;font-size:.85rem;min-width:2.8em}
+.a-title{flex:1}
+.agenda-list.done .a-title{text-decoration:line-through;color:var(--muted)}
+.a-del{background:none;border:0;color:var(--muted);font-size:1.2rem;width:40px;height:40px}
+.a-empty{color:var(--muted);padding:9px 2px}
+.agenda-add{display:flex;gap:8px;margin-top:8px}
+.agenda-add input{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:var(--bg);color:var(--fg);font:inherit}
+#agenda-done-wrap{margin-top:8px}
+#agenda-done-wrap summary{color:var(--muted);font-size:.85rem;cursor:pointer}

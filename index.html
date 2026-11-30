@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -50,6 +50,12 @@
     </div>
     <button class="btn primary" id="btn-new" type="button">＋ 新增記錄</button>
   </header>
+  <section class="agenda" id="agenda" aria-labelledby="agenda-h">
+    <div class="agenda-head"><h2 id="agenda-h">今天要做的事</h2><span id="agenda-date"></span><span id="agenda-count"></span></div>
+    <ul class="agenda-list" id="agenda-list"></ul>
+    <form id="agenda-add" class="agenda-add"><input id="agenda-new" placeholder="＋ 加一項（例如：回電給某某）" aria-label="新增待辦"><button class="btn" type="submit">加入</button></form>
+    <details id="agenda-done-wrap" hidden><summary id="agenda-done-sum"></summary><ul class="agenda-list done" id="agenda-done"></ul></details>
+  </section>
   <div class="main">
     <aside class="rail">
       <input class="search" id="q" type="search" placeholder="搜尋標題、人名、經文…" aria-label="搜尋">
@@ -343,9 +349,55 @@ $("#pw-form").addEventListener("submit", async ev=>{
   if (!error){ $("#pw-new").value=""; setTimeout(()=>{ $("#pw-form").hidden=true; msg.textContent="" }, 3000) }
 });
 $("#btn-logout").onclick = async ()=>{ await sb.auth.signOut(); location.reload() };
+
+/* ---------- 今日清單 ---------- */
+let agenda = [];
+async function loadAgenda(){
+  const d = todayStr(), dt = new Date();
+  $("#agenda-date").textContent = `${dt.getMonth()+1}/${dt.getDate()} 星期${"日一二三四五六"[dt.getDay()]}`;
+  const {data, error} = await sb.from("assistant_agenda").select("*").eq("date", d);
+  if (error){ $("#agenda").hidden = true; return }
+  agenda = data || []; renderAgenda();
+}
+function agendaItem(a){
+  const li = document.createElement("li");
+  const lab = document.createElement("label");
+  const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = a.done;
+  cb.onchange = async ()=>{ a.done = cb.checked; renderAgenda();
+    const {error} = await sb.from("assistant_agenda").update({done:a.done, updated_at:new Date().toISOString()}).eq("id", a.id);
+    if (error){ a.done = !a.done; renderAgenda(); status("勾選沒有存到，請再試一次。","err") } };
+  const t = document.createElement("span"); t.className = "a-time"; t.textContent = a.time || "全天";
+  const ti = document.createElement("span"); ti.className = "a-title"; ti.textContent = a.title;
+  lab.append(cb, t, ti); li.append(lab);
+  if (a.source === "manual"){
+    const x = document.createElement("button"); x.type = "button"; x.className = "a-del"; x.textContent = "×"; x.setAttribute("aria-label","刪除這一項");
+    x.onclick = async ()=>{ agenda = agenda.filter(o=>o!==a); renderAgenda(); await sb.from("assistant_agenda").delete().eq("id", a.id) };
+    li.append(x);
+  }
+  return li;
+}
+function renderAgenda(){
+  const ord = (a,b)=> (a.time||"").localeCompare(b.time||"") || a.title.localeCompare(b.title);
+  const todo = agenda.filter(a=>!a.done).sort(ord), done = agenda.filter(a=>a.done).sort(ord);
+  const ul = $("#agenda-list"); ul.replaceChildren(...todo.map(agendaItem));
+  if (!todo.length){ const li=document.createElement("li"); li.className="a-empty"; li.textContent = agenda.length ? "今天的事都完成了 🎉" : "今天沒有排定行程"; ul.append(li) }
+  $("#agenda-count").textContent = agenda.length ? `${done.length}/${agenda.length} 完成` : "";
+  $("#agenda-done-wrap").hidden = !done.length;
+  $("#agenda-done-sum").textContent = `已完成 ${done.length} 項`;
+  $("#agenda-done").replaceChildren(...done.map(agendaItem));
+}
+$("#agenda-add").addEventListener("submit", async ev=>{
+  ev.preventDefault();
+  const title = $("#agenda-new").value.trim(); if (!title) return;
+  const a = {id:"manual-"+Date.now(), date:todayStr(), time:"", title, calendar:"", source:"manual", done:false};
+  agenda.push(a); $("#agenda-new").value = ""; renderAgenda();
+  const {error} = await sb.from("assistant_agenda").insert(a);
+  if (error){ agenda = agenda.filter(o=>o!==a); renderAgenda(); status("新增失敗，請再試一次。","err") }
+});
+document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && !$("#main-app").hidden) loadAgenda() });
 function show(session){
   $("#login").hidden = !!session; $("#main-app").hidden = !session;
-  if (session){ $("#who").textContent = session.user.email; $("#pw-user").value = session.user.email; render(); load() }
+  if (session){ $("#who").textContent = session.user.email; $("#pw-user").value = session.user.email; render(); load(); loadAgenda() }
 }
 sb.auth.getSession().then(({data})=>show(data.session));
 sb.auth.onAuthStateChange((ev, session)=>{ if (ev==="SIGNED_IN" || ev==="SIGNED_OUT") show(session) });
