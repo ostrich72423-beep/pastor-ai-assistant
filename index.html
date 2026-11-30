@@ -24,15 +24,12 @@
 <div class="app">
   <section id="login" class="login" hidden>
     <h1>池牧師 AI 助理</h1>
-    <p>輸入 Email，我們會寄一組驗證碼到你的信箱，在這裡輸入驗證碼就能登入。登入後會一直保持登入。</p>
+    <p>用 Email 和密碼登入，登入後會一直保持登入。</p>
     <form id="login-form" style="display:flex;flex-direction:column;gap:10px">
-      <label for="login-email">Email<input id="login-email" type="email" required autocomplete="email"></label>
-      <button class="btn primary" type="submit" id="login-btn">寄驗證碼</button>
-    </form>
-    <form id="code-form" style="display:flex;flex-direction:column;gap:10px" hidden>
-      <label for="login-code">信裡的驗證碼<input id="login-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,10}" maxlength="10" required placeholder="6 位數字"></label>
-      <button class="btn primary" type="submit" id="code-btn">登入</button>
-      <button class="btn" type="button" id="code-back">重新寄送</button>
+      <label for="login-email">Email<input id="login-email" type="email" required autocomplete="username"></label>
+      <label for="login-pw">密碼<input id="login-pw" type="password" required autocomplete="current-password" minlength="6"></label>
+      <button class="btn primary" type="submit" id="login-btn">登入</button>
+      <button class="btn" type="button" id="link-btn">還沒有密碼／忘記密碼：寄登入連結</button>
     </form>
     <p id="login-msg"></p>
   </section>
@@ -58,7 +55,13 @@
       <input class="search" id="q" type="search" placeholder="搜尋標題、人名、經文…" aria-label="搜尋">
       <div><h3>類別</h3><div class="cats" id="cats"></div></div>
       <p class="note">協談與訪談屬私密內容，建議人名用代稱或縮寫。只有白名單帳號登入後才看得到資料。</p>
-      <p class="who"><span id="who"></span> · <button class="more" id="btn-logout" type="button" style="padding:0;text-decoration:underline">登出</button></p>
+      <p class="who"><span id="who"></span> · <button class="more" id="btn-pw" type="button" style="padding:0;text-decoration:underline">設定密碼</button> · <button class="more" id="btn-logout" type="button" style="padding:0;text-decoration:underline">登出</button></p>
+      <form id="pw-form" hidden style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0">
+        <input type="email" autocomplete="username" id="pw-user" hidden>
+        <input id="pw-new" type="password" autocomplete="new-password" minlength="6" required placeholder="新密碼（至少 6 碼）">
+        <button class="btn primary" type="submit">儲存密碼</button>
+        <span id="pw-msg"></span>
+      </form>
     </aside>
     <section>
       <div class="status" id="status">正在讀取你的記錄…</div>
@@ -317,25 +320,32 @@ function status(t,kind){ const s=$("#status"); s.textContent=t||""; s.hidden=!t;
 $("#login-email").value = window.APP_CONFIG.defaultEmail || "";
 $("#login-form").addEventListener("submit", async ev=>{
   ev.preventDefault();
-  const btn = $("#login-btn"), msg = $("#login-msg"); btn.disabled = true; msg.textContent = "寄送中…";
-  const {error} = await sb.auth.signInWithOtp({ email:$("#login-email").value.trim(), options:{ shouldCreateUser:false, emailRedirectTo: location.origin + location.pathname } });
+  const btn = $("#login-btn"), msg = $("#login-msg"); btn.disabled = true; msg.textContent = "登入中…";
+  const {error} = await sb.auth.signInWithPassword({ email:$("#login-email").value.trim(), password:$("#login-pw").value });
   btn.disabled = false;
-  if (error){ msg.textContent = "寄送失敗：這個 Email 不在白名單，或寄信太頻繁（約 1 分鐘後再試）。"; return }
-  $("#login-form").hidden = true; $("#code-form").hidden = false; $("#login-code").focus();
-  msg.textContent = "驗證碼已寄出（可能在垃圾郵件匣）。請在上面輸入信裡的數字；如果是從主畫面打開的，不要點信裡的連結。";
+  msg.textContent = error ? "Email 或密碼不對。還沒設定過密碼的話，按下面「寄登入連結」。" : "";
 });
-$("#code-form").addEventListener("submit", async ev=>{
+$("#link-btn").onclick = async ()=>{
+  const btn = $("#link-btn"), msg = $("#login-msg"), email = $("#login-email").value.trim();
+  if (!email){ msg.textContent = "請先填 Email。"; return }
+  btn.disabled = true; msg.textContent = "寄送中…";
+  const {error} = await sb.auth.signInWithOtp({ email, options:{ shouldCreateUser:false, emailRedirectTo: location.origin + location.pathname } });
+  btn.disabled = false;
+  msg.textContent = error ? "寄送失敗：這個 Email 不在白名單，或寄信太頻繁（約 1 分鐘後再試）。"
+    : "登入連結已寄出（可能在垃圾郵件匣）。點連結會在 Safari 打開並登入，接著按上方「設定密碼」，之後主畫面的 App 就能用密碼登入。";
+};
+$("#btn-pw").onclick = ()=>{ const f=$("#pw-form"); f.hidden=!f.hidden; if(!f.hidden) $("#pw-new").focus() };
+$("#pw-form").addEventListener("submit", async ev=>{
   ev.preventDefault();
-  const btn = $("#code-btn"), msg = $("#login-msg"); btn.disabled = true; msg.textContent = "登入中…";
-  const {error} = await sb.auth.verifyOtp({ email:$("#login-email").value.trim(), token:$("#login-code").value.trim(), type:"email" });
-  btn.disabled = false;
-  msg.textContent = error ? "驗證碼不對或已過期，請重新寄送。" : "";
+  const msg=$("#pw-msg"); msg.textContent="儲存中…";
+  const {error} = await sb.auth.updateUser({ password:$("#pw-new").value });
+  msg.textContent = error ? "儲存失敗：" + (error.message||"") : "密碼已設定，之後用 Email＋密碼登入。";
+  if (!error){ $("#pw-new").value=""; setTimeout(()=>{ $("#pw-form").hidden=true; msg.textContent="" }, 3000) }
 });
-$("#code-back").onclick = ()=>{ $("#code-form").hidden = true; $("#login-form").hidden = false; $("#login-msg").textContent = "" };
 $("#btn-logout").onclick = async ()=>{ await sb.auth.signOut(); location.reload() };
 function show(session){
   $("#login").hidden = !!session; $("#main-app").hidden = !session;
-  if (session){ $("#who").textContent = session.user.email; render(); load() }
+  if (session){ $("#who").textContent = session.user.email; $("#pw-user").value = session.user.email; render(); load() }
 }
 sb.auth.getSession().then(({data})=>show(data.session));
 sb.auth.onAuthStateChange((ev, session)=>{ if (ev==="SIGNED_IN" || ev==="SIGNED_OUT") show(session) });
