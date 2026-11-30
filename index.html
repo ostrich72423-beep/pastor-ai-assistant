@@ -1,0 +1,322 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<title>池牧師 AI 助理</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+<script src="config.js"></script>
+</head>
+<body>
+<div class="app">
+  <section id="login" class="login" hidden>
+    <h1>池牧師 AI 助理</h1>
+    <p>輸入你的 Email，我們會寄一封登入信給你，點信裡的連結就能登入。</p>
+    <form id="login-form" style="display:flex;flex-direction:column;gap:10px">
+      <label for="login-email">Email<input id="login-email" type="email" required autocomplete="email"></label>
+      <button class="btn primary" type="submit" id="login-btn">寄登入連結</button>
+    </form>
+    <p id="login-msg"></p>
+  </section>
+
+  <div id="main-app" hidden>
+  <header class="top">
+    <div class="brand"><b>池牧師 AI 助理</b><small>講道分析 · 協談 · 訪談 · 會議 · 每日 QT</small></div>
+    <div class="nav">
+      <button class="btn" id="btn-today" type="button">今天</button>
+      <button class="btn icon" id="btn-prev" type="button" aria-label="上一段">‹</button>
+      <button class="btn icon" id="btn-next" type="button" aria-label="下一段">›</button>
+      <span class="period" id="period"></span>
+    </div>
+    <div class="seg" role="group" aria-label="檢視方式">
+      <button type="button" data-view="month" id="v-month">月</button>
+      <button type="button" data-view="week" id="v-week">週</button>
+      <button type="button" data-view="list" id="v-list">列表</button>
+    </div>
+    <button class="btn primary" id="btn-new" type="button">＋ 新增記錄</button>
+  </header>
+  <div class="main">
+    <aside class="rail">
+      <input class="search" id="q" type="search" placeholder="搜尋標題、人名、經文…" aria-label="搜尋">
+      <div><h3>類別</h3><div class="cats" id="cats"></div></div>
+      <p class="note">協談與訪談屬私密內容，建議人名用代稱或縮寫。只有白名單帳號登入後才看得到資料。</p>
+      <p class="who"><span id="who"></span> · <button class="more" id="btn-logout" type="button" style="padding:0;text-decoration:underline">登出</button></p>
+    </aside>
+    <section>
+      <div class="status" id="status">正在讀取你的記錄…</div>
+      <div id="view"></div>
+    </section>
+  </div>
+  </div>
+</div>
+
+<script>
+const sb = supabase.createClient(window.APP_CONFIG.supabaseUrl, window.APP_CONFIG.supabaseKey);
+const TYPES = {
+  sermon:{label:"講道分析"}, counsel:{label:"協談"}, interview:{label:"訪談"}, meeting:{label:"會議記錄"}, qt:{label:"每日 QT"}
+};
+const TEMPLATES = {
+  counsel:"## 背景\n\n## 主要議題\n\n## 我的回應與經文\n\n## 後續關懷\n- \n\n## 代禱事項\n- ",
+  interview:"## 受訪者\n\n## 重點摘要\n\n## 值得引用的話\n\n## 後續行動\n- ",
+  meeting:"## 出席\n\n## 討論重點\n\n## 決議\n- \n\n## 待辦（誰／何時）\n- ",
+  qt:"", sermon:""
+};
+const EDITABLE = ["counsel","interview","meeting","sermon"];
+const WD = ["日","一","二","三","四","五","六"];
+const state = { entries:new Map(), loaded:false, view:"month", cursor:new Date(), sel:null, q:"", on:new Set(Object.keys(TYPES)) };
+function safeGet(k){ try{ return localStorage.getItem(k) }catch(e){ return null } }
+function safeSet(k,v){ try{ localStorage.setItem(k,v) }catch(e){} }
+{ const v = safeGet("view"); if (v && ["month","week","list"].includes(v)) state.view = v;
+  else if (matchMedia("(max-width:820px)").matches) state.view = "list";
+  try{ JSON.parse(safeGet("off")||"[]").forEach(t=>state.on.delete(t)) }catch(e){} }
+
+const $ = s => document.querySelector(s);
+function el(tag, attrs={}, ...kids){
+  const n = document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs)){
+    if (v==null || v===false) continue;
+    if (k==="class") n.className=v; else if (k==="text") n.textContent=v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v===true?"":v);
+  }
+  for (const k of kids.flat()) if (k!=null) n.append(k.nodeType?k:document.createTextNode(k));
+  return n;
+}
+const pad = n => String(n).padStart(2,"0");
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+const parse = s => { const [y,m,d] = s.split("-").map(Number); return new Date(y,m-1,d) };
+const addDays = (d,n) => new Date(d.getFullYear(), d.getMonth(), d.getDate()+n);
+const startOfWeek = d => addDays(d, -d.getDay());
+const todayStr = () => ymd(new Date());
+
+function visible(){
+  const q = state.q.trim().toLowerCase();
+  return [...state.entries.values()].filter(e => state.on.has(e.type) &&
+    (!q || [e.title,e.people,e.summary].join(" ").toLowerCase().includes(q)))
+    .sort((a,b)=> (a.date+(a.time||"")).localeCompare(b.date+(b.time||"")));
+}
+function byDate(list){ const m = new Map(); for (const e of list){ if(!m.has(e.date)) m.set(e.date,[]); m.get(e.date).push(e) } return m }
+
+function renderCats(){
+  const box = $("#cats"); box.replaceChildren();
+  const counts = {}; for (const e of state.entries.values()) counts[e.type]=(counts[e.type]||0)+1;
+  for (const [t,info] of Object.entries(TYPES)){
+    const on = state.on.has(t);
+    box.append(el("button",{class:"cat",type:"button","data-type":t,"aria-pressed":String(on),onclick:()=>{
+      on ? state.on.delete(t) : state.on.add(t);
+      safeSet("off", JSON.stringify(Object.keys(TYPES).filter(x=>!state.on.has(x)))); render();
+    }}, el("span",{class:"box",text:on?"✓":""}), info.label, el("span",{class:"n",text:String(counts[t]||0)})));
+  }
+}
+function chip(e){ return el("button",{class:"chip",type:"button","data-type":e.type,title:e.title,onclick:ev=>{ev.stopPropagation();openDetail(e.id)}}, (e.time?e.time+" ":"")+e.title) }
+function card(e, withSummary){
+  return el("button",{class:"card",type:"button","data-type":e.type,onclick:()=>openDetail(e.id)},
+    el("span",{class:"k",text:TYPES[e.type]?.label||e.type}),
+    el("span",{class:"t",text:(e.time?e.time+"　":"")+e.title}),
+    e.people ? el("span",{class:"p",text:e.people}) : null,
+    withSummary && e.summary ? el("span",{class:"s",text:e.summary}) : null);
+}
+function renderMonth(list){
+  const c = state.cursor, first = new Date(c.getFullYear(), c.getMonth(), 1), start = startOfWeek(first);
+  $("#period").textContent = `${c.getFullYear()} 年 ${c.getMonth()+1} 月`;
+  const map = byDate(list), today = todayStr();
+  const grid = el("div",{class:"grid"});
+  for (let i=0;i<42;i++){
+    const d = addDays(start,i), key = ymd(d), items = map.get(key)||[];
+    if (i===35 && d.getMonth()!==c.getMonth()) break;
+    const cell = el("div",{class:"cell"+(d.getMonth()!==c.getMonth()?" out":"")+(key===today?" today":"")+(key===state.sel?" sel":""),role:"button",tabindex:"0","aria-label":`${d.getMonth()+1}月${d.getDate()}日，${items.length} 筆`,
+      onclick:()=>{ state.sel = key; render() }, onkeydown:ev=>{ if(ev.key==="Enter"){ state.sel=key; render() } }},
+      el("span",{class:"dn",text:String(d.getDate())}));
+    items.slice(0,3).forEach(e=>cell.append(chip(e)));
+    if (items.length>3) cell.append(el("button",{class:"more",type:"button",onclick:ev=>{ev.stopPropagation();state.sel=key;render()}},`還有 ${items.length-3} 筆`));
+    if (items.length) cell.append(el("span",{class:"dots"}, items.slice(0,4).map(e=>el("i",{"data-type":e.type}))));
+    grid.append(cell);
+  }
+  const out = [el("div",{class:"dow"}, WD.map(w=>el("span",{text:w}))), grid];
+  if (state.sel){
+    const items = map.get(state.sel)||[], d = parse(state.sel);
+    out.push(el("div",{class:"daypanel"}, el("h4",{text:`${d.getMonth()+1} 月 ${d.getDate()} 日（${WD[d.getDay()]}）`}),
+      items.length ? el("div",{style:"display:flex;flex-direction:column;gap:8px"}, items.map(e=>card(e,true)))
+                   : el("div",{class:"note",text:"這天沒有記錄。"})));
+  }
+  return out;
+}
+function renderWeek(list){
+  const s = startOfWeek(state.cursor), e = addDays(s,6), map = byDate(list), today = todayStr();
+  $("#period").textContent = `${s.getMonth()+1}/${s.getDate()} – ${e.getMonth()+1}/${e.getDate()}`;
+  const wk = el("div",{class:"week"});
+  for (let i=0;i<7;i++){
+    const d = addDays(s,i), key = ymd(d), items = map.get(key)||[];
+    wk.append(el("div",{class:"wcol"+(key===today?" today":"")}, el("h4",{}, el("b",{text:String(d.getDate())}), "週"+WD[i]), items.map(x=>card(x,false))));
+  }
+  const n = [...map.keys()].filter(k=>k>=ymd(s)&&k<=ymd(e)).length;
+  return n ? [wk] : [wk, emptyNote("這週沒有記錄","可以按「＋ 新增記錄」，或切到列表看全部。")];
+}
+function renderList(list){
+  const map = byDate(list);
+  $("#period").textContent = state.q ? `搜尋「${state.q}」` : "全部記錄";
+  const days = [...map.keys()].sort().reverse();
+  if (!days.length) return [emptyNote("沒有符合的記錄","調整類別或搜尋字詞看看。")];
+  return [el("div",{class:"list"}, days.map(k=>{ const d=parse(k);
+    return el("div",{class:"lday"}, el("div",{class:"d"}, el("b",{text:String(d.getDate())}), `${d.getFullYear()}/${d.getMonth()+1} 週${WD[d.getDay()]}`),
+      el("div",{class:"items"}, map.get(k).map(e=>card(e,true)))) }))];
+}
+function emptyNote(t,s){ return el("div",{class:"empty"}, el("b",{text:t}), s) }
+function render(){
+  renderCats();
+  for (const v of ["month","week","list"]) $("#v-"+v).setAttribute("aria-pressed", String(state.view===v));
+  const list = visible();
+  const nodes = (state.loaded && state.entries.size===0) ? [emptyNote("還沒有任何記錄","按右上角「＋ 新增記錄」，貼上協談、訪談或會議內容。")]
+    : state.view==="month" ? renderMonth(list) : state.view==="week" ? renderWeek(list) : renderList(list);
+  $("#view").replaceChildren(...nodes);
+}
+function step(dir){
+  const c = state.cursor;
+  state.cursor = state.view==="month" ? new Date(c.getFullYear(), c.getMonth()+dir, 1) : addDays(c, 7*dir);
+  if (state.view==="list"){ state.view="month"; safeSet("view","month") }
+  render();
+}
+$("#btn-prev").onclick = ()=>step(-1);
+$("#btn-next").onclick = ()=>step(1);
+$("#btn-today").onclick = ()=>{ state.cursor = new Date(); state.sel = todayStr(); render() };
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{ state.view=b.dataset.view; safeSet("view",state.view); render() });
+let qt; $("#q").addEventListener("input", ev=>{ clearTimeout(qt); qt=setTimeout(()=>{ state.q=ev.target.value; if(state.q && state.view!=="list") state.view="list"; render() },200) });
+
+/* ---------- data ---------- */
+async function load(){
+  const [a, b] = await Promise.all([
+    sb.from("assistant_entries").select("id,type,date,time,title,people,summary,link,source"),
+    sb.from("qt_history").select("id,qt_date,reference,big_idea,created_at").order("created_at",{ascending:false}).limit(2000)
+  ]);
+  if (a.error){ status("記錄讀取失敗："+a.error.message, "warn"); return }
+  const m = new Map(a.data.map(e=>[e.id, e]));
+  if (!b.error){
+    for (const r of b.data){ const id = "qt-"+r.qt_date.replaceAll("-","");
+      if (m.has(id)) continue;   // 同一天只取最新一筆
+      m.set(id, {id, type:"qt", date:r.qt_date, time:"", title:"QT｜"+(r.reference||""), people:"LINE 助理", summary:r.big_idea||"", link:"", source:"", qtRow:r.id}); }
+  }
+  state.entries = m; state.loaded = true; status(""); render();
+}
+function qtMarkdown(r){
+  const sec = (t,v) => (v||"").trim() ? `## ${t}\n\n${v.trim()}\n` : "";
+  const quote = (r.scripture||"").trim().split("\n").map(l=>"> "+l).join("\n");
+  return [quote?`## 經文：${r.reference||""}\n\n${quote}\n`:"", sec("今日核心",r.big_idea), sec("正典脈絡",r.canonical), sec("信息大綱",r.outline),
+    sec("相關經文",r.cross_refs), sec("教練提醒",r.coach_note), sec("反思問題",r.questions), sec("禱告",r.prayer)].filter(Boolean).join("\n");
+}
+async function fetchBody(e){
+  if (e.type==="qt" && e.qtRow){
+    const {data, error} = await sb.from("qt_history").select("*").eq("id", e.qtRow).single();
+    if (error) throw error; return qtMarkdown(data);
+  }
+  const {data, error} = await sb.from("assistant_bodies").select("body").eq("id", e.id).maybeSingle();
+  if (error) throw error; return data?.body || "";
+}
+
+/* ---------- detail sheet ---------- */
+function closeSheet(){ document.querySelector(".scrim")?.remove() }
+document.addEventListener("keydown", ev=>{ if (ev.key==="Escape") closeSheet() });
+function sheet(type, ...kids){
+  closeSheet();
+  const s = el("div",{class:"scrim",onclick:ev=>{ if(ev.target===s) closeSheet() }}, el("div",{class:"sheet","data-type":type,role:"dialog","aria-modal":"true"}, ...kids));
+  document.body.append(s); return s;
+}
+function mdToNode(md){
+  const box = el("div",{class:"md"}); box.innerHTML = DOMPurify.sanitize(marked.parse(md||"", {gfm:true}));
+  box.querySelectorAll("table").forEach(t=>{ const w = el("div",{class:"tw"}); t.replaceWith(w); w.append(t) });
+  box.querySelectorAll("a").forEach(a=>{ if(!/^https:\/\//.test(a.getAttribute("href")||"")) a.removeAttribute("href"); else { a.target="_blank"; a.rel="noopener" } });
+  return box;
+}
+async function openDetail(id){
+  const e = state.entries.get(id); if (!e) return;
+  const d = parse(e.date);
+  const body = el("div",{}, el("p",{class:"note",text:"正在讀取全文…"}));
+  const head = el("div",{class:"sheet-head"}, el("span",{class:"grow",text:TYPES[e.type]?.label||""}));
+  if (EDITABLE.includes(e.type)){
+    head.append(el("button",{class:"btn",type:"button",onclick:()=>openEditor(e)},"編輯"));
+    const del = el("button",{class:"btn danger",type:"button"},"刪除");
+    del.onclick = async ()=>{
+      if (del.dataset.arm!=="1"){ del.dataset.arm="1"; del.textContent="確定刪除？再按一次"; return }
+      del.disabled = true;
+      const {error} = await sb.from("assistant_entries").delete().eq("id", id);
+      if (error){ del.disabled=false; toast("刪除失敗："+error.message); return }
+      state.entries.delete(id); closeSheet(); render(); toast("已刪除");
+    };
+    head.append(del);
+  }
+  head.append(el("button",{class:"btn icon",type:"button","aria-label":"關閉",onclick:closeSheet},"✕"));
+  const link = /^https:\/\//.test(e.link||"") ? el("a",{href:e.link,target:"_blank",rel:"noopener"},"開啟影片／連結") : null;
+  sheet(e.type, head, el("h2",{text:e.title}),
+    el("div",{class:"meta"}, el("span",{text:`${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}（${WD[d.getDay()]}）${e.time?" "+e.time:""}`}), e.people?el("span",{text:e.people}):null, link, e.source?el("span",{text:"Word 檔："+e.source}):null),
+    e.summary ? el("div",{class:"lede",text:e.summary}) : null, body);
+  try{ const md = await fetchBody(e); body.replaceChildren(md ? mdToNode(md) : el("p",{class:"note",text:"這筆記錄沒有全文。"})) }
+  catch(err){ body.replaceChildren(el("p",{class:"note",text:"全文暫時讀不到，請稍後再開一次。"})) }
+}
+
+/* ---------- editor ---------- */
+async function openEditor(existing){
+  const isNew = !existing;
+  let bodyText = "";
+  if (!isNew){ try{ bodyText = await fetchBody(existing) }catch(e){} }
+  const e = existing || {type:"counsel", date:state.sel||todayStr(), time:"", title:"", people:"", summary:"", link:""};
+  const f = {};
+  f.type = el("select",{id:"f-type"}, EDITABLE.map(k=>{ const o=el("option",{value:k,text:TYPES[k].label}); if(k===e.type)o.selected=true; return o }));
+  f.date = el("input",{id:"f-date",type:"date",value:e.date,required:true});
+  f.time = el("input",{id:"f-time",type:"time",value:e.time||""});
+  f.title = el("input",{id:"f-title",type:"text",value:e.title,required:true,placeholder:"例如：與 小A 談工作與信仰"});
+  f.people = el("input",{id:"f-people",type:"text",value:e.people||"",placeholder:"對象／出席者（可用代稱）"});
+  f.summary = el("textarea",{id:"f-summary",style:"min-height:80px",placeholder:"一兩句重點，會顯示在卡片上"}); f.summary.value = e.summary||"";
+  f.body = el("textarea",{id:"f-body",placeholder:"全文：可直接貼上 Gemini 或 Claude 對話整理好的內容（支援 Markdown：## 標題、- 清單）"}); f.body.value = bodyText || (isNew ? TEMPLATES[e.type] : "");
+  f.link = el("input",{id:"f-link",type:"url",value:e.link||"",placeholder:"https://（選填）"});
+  f.type.onchange = ()=>{ const cur=f.body.value.trim(); if(!cur || Object.values(TEMPLATES).some(t=>t.trim()===cur)) f.body.value = TEMPLATES[f.type.value] };
+  const save = el("button",{class:"btn primary",type:"submit"}, isNew?"儲存":"儲存變更");
+  const err = el("span",{class:"note"});
+  const form = el("form",{class:"ed"},
+    el("div",{class:"row"}, el("label",{for:"f-type"},"類別",f.type), el("label",{for:"f-date"},"日期",f.date), el("label",{for:"f-time"},"時間（選填）",f.time)),
+    el("label",{for:"f-title"},"標題",f.title), el("label",{for:"f-people"},"對象／講員／出席者",f.people),
+    el("label",{for:"f-summary"},"重點摘要",f.summary), el("label",{for:"f-body"},"全文",f.body), el("label",{for:"f-link"},"連結",f.link),
+    el("div",{class:"actions"}, err, el("button",{class:"btn",type:"button",onclick:closeSheet},"取消"), save));
+  form.addEventListener("submit", async ev=>{
+    ev.preventDefault();
+    const link = f.link.value.trim();
+    if (link && !/^https:\/\//.test(link)){ err.textContent="連結要以 https:// 開頭。"; return }
+    save.disabled = true; err.textContent = "儲存中…";
+    const id = existing ? existing.id : `${f.type.value}-${f.date.value.replaceAll("-","")}-${Math.random().toString(36).slice(2,8)}`;
+    const meta = {id, type:f.type.value, date:f.date.value, time:f.time.value||"", title:f.title.value.trim(), people:f.people.value.trim(),
+      summary:f.summary.value.trim().slice(0,600), link, source:existing?.source||"", updated_at:new Date().toISOString()};
+    let r = await sb.from("assistant_entries").upsert(meta);
+    if (!r.error) r = await sb.from("assistant_bodies").upsert({id, body:f.body.value});
+    if (r.error){ save.disabled=false; err.textContent="儲存失敗："+r.error.message; return }
+    delete meta.updated_at; state.entries.set(id, meta); state.sel = meta.date; state.cursor = parse(meta.date);
+    closeSheet(); render(); toast("已儲存");
+  });
+  sheet(e.type, el("div",{class:"sheet-head"}, el("span",{class:"grow",text:isNew?"新增記錄":"編輯記錄"}), el("button",{class:"btn icon",type:"button","aria-label":"關閉",onclick:closeSheet},"✕")), form);
+  f.title.focus();
+}
+$("#btn-new").onclick = ()=>openEditor(null);
+function toast(t){ const n = el("div",{class:"toast",role:"status",text:t}); document.body.append(n); setTimeout(()=>n.remove(),2200) }
+function status(t,kind){ const s=$("#status"); s.textContent=t||""; s.hidden=!t; if(kind) s.dataset.kind=kind; else delete s.dataset.kind }
+
+/* ---------- auth ---------- */
+$("#login-email").value = window.APP_CONFIG.defaultEmail || "";
+$("#login-form").addEventListener("submit", async ev=>{
+  ev.preventDefault();
+  const btn = $("#login-btn"), msg = $("#login-msg"); btn.disabled = true; msg.textContent = "寄送中…";
+  const {error} = await sb.auth.signInWithOtp({ email:$("#login-email").value.trim(), options:{ shouldCreateUser:false, emailRedirectTo: location.origin + location.pathname } });
+  btn.disabled = false;
+  msg.textContent = error ? "寄送失敗：這個 Email 不在白名單，或寄信太頻繁，請稍後再試。" : "登入信已寄出，請到信箱點「Log In」連結（可能在垃圾郵件匣）。";
+});
+$("#btn-logout").onclick = async ()=>{ await sb.auth.signOut(); location.reload() };
+function show(session){
+  $("#login").hidden = !!session; $("#main-app").hidden = !session;
+  if (session){ $("#who").textContent = session.user.email; render(); load() }
+}
+sb.auth.getSession().then(({data})=>show(data.session));
+sb.auth.onAuthStateChange((ev, session)=>{ if (ev==="SIGNED_IN" || ev==="SIGNED_OUT") show(session) });
+</script>
+</body>
+</html>
