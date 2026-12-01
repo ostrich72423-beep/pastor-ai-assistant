@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -55,6 +55,7 @@
     <ul class="agenda-list" id="agenda-list"></ul>
     <form id="agenda-add" class="agenda-add"><input id="agenda-new" placeholder="＋ 加一項（例如：回電給某某）" aria-label="新增待辦"><button class="btn" type="submit">加入</button></form>
     <details id="agenda-done-wrap" hidden><summary id="agenda-done-sum"></summary><ul class="agenda-list done" id="agenda-done"></ul></details>
+    <details id="upcoming-wrap" class="upcoming" hidden><summary id="upcoming-sum">未來 30 天行程</summary><div id="upcoming"></div></details>
   </section>
   <div class="main">
     <aside class="rail">
@@ -357,7 +358,34 @@ async function loadAgenda(){
   $("#agenda-date").textContent = `${dt.getMonth()+1}/${dt.getDate()} 星期${"日一二三四五六"[dt.getDay()]}`;
   const {data, error} = await sb.from("assistant_agenda").select("*").eq("date", d);
   if (error){ $("#agenda").hidden = true; return }
-  agenda = data || []; renderAgenda();
+  agenda = data || []; renderAgenda(); loadUpcoming();
+}
+async function loadUpcoming(){
+  const e = addDays(new Date(), 30);
+  const {data, error} = await sb.from("assistant_agenda").select("date,time,title,calendar,source")
+    .gt("date", todayStr()).lte("date", ymd(e)).order("date").order("time");
+  const wrap = $("#upcoming-wrap");
+  if (error || !data){ wrap.hidden = true; return }
+  wrap.hidden = false;
+  $("#upcoming-sum").textContent = `未來 30 天行程（${data.length} 項）`;
+  const box = $("#upcoming"); box.replaceChildren();
+  if (!data.length){ const p=document.createElement("p"); p.className="a-empty"; p.textContent="未來 30 天沒有排定行程"; box.append(p); return }
+  const by = new Map(); data.forEach(a=>{ if(!by.has(a.date)) by.set(a.date, []); by.get(a.date).push(a) });
+  for (const [d, items] of by){
+    const dt = new Date(d + "T00:00:00");
+    const h = document.createElement("h3"); h.className = "up-day";
+    h.textContent = `${dt.getMonth()+1}/${dt.getDate()} 星期${"日一二三四五六"[dt.getDay()]}`;
+    const ul = document.createElement("ul"); ul.className = "up-list";
+    items.sort((a,b)=>(a.time||"").localeCompare(b.time||"")).forEach(a=>{
+      const li = document.createElement("li");
+      const t = document.createElement("span"); t.className = "a-time"; t.textContent = a.time || "全天";
+      const ti = document.createElement("span"); ti.className = "a-title"; ti.textContent = a.title;
+      li.append(t, ti);
+      if (a.calendar){ const c=document.createElement("span"); c.className="up-cal"; c.textContent=a.calendar; li.append(c) }
+      ul.append(li);
+    });
+    box.append(h, ul);
+  }
 }
 function agendaItem(a){
   const li = document.createElement("li");

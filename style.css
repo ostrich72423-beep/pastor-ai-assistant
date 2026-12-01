@@ -170,3 +170,10 @@ body{margin:0}
 .agenda-add input{flex:1;min-width:0;border:1px solid var(--line);border-radius:8px;padding:6px 10px;background:var(--bg);color:var(--fg);font:inherit}
 #agenda-done-wrap{margin-top:8px}
 #agenda-done-wrap summary{color:var(--muted);font-size:.85rem;cursor:pointer}
+.upcoming{margin-top:10px;border-top:1px solid var(--line);padding-top:8px}
+.upcoming summary{cursor:pointer;font-weight:600;font-size:.95rem;min-height:32px}
+.up-day{font-size:.85rem;color:var(--muted);margin:12px 0 2px;font-weight:600}
+.up-list{list-style:none;margin:0;padding:0}
+.up-list li{display:flex;align-items:baseline;gap:10px;padding:6px 2px;border-top:1px solid var(--line)}
+.up-list li:first-child{border-top:0}
+.up-cal{color:var(--muted);font-size:.75rem;flex:none}
