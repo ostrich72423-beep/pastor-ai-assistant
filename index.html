@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=5">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -55,7 +55,6 @@
     <ul class="agenda-list" id="agenda-list"></ul>
     <form id="agenda-add" class="agenda-add"><input id="agenda-new" placeholder="＋ 加一項（例如：回電給某某）" aria-label="新增待辦"><button class="btn" type="submit">加入</button></form>
     <details id="agenda-done-wrap" hidden><summary id="agenda-done-sum"></summary><ul class="agenda-list done" id="agenda-done"></ul></details>
-    <details id="upcoming-wrap" class="upcoming" hidden><summary id="upcoming-sum">未來 30 天行程</summary><div id="upcoming"></div></details>
   </section>
   <div class="main">
     <aside class="rail">
@@ -81,7 +80,7 @@
 <script>
 const sb = supabase.createClient(window.APP_CONFIG.supabaseUrl, window.APP_CONFIG.supabaseKey);
 const TYPES = {
-  sermon:{label:"講道分析"}, counsel:{label:"協談"}, interview:{label:"訪談"}, meeting:{label:"會議記錄"}, qt:{label:"每日 QT"}
+  sermon:{label:"講道分析"}, counsel:{label:"協談"}, interview:{label:"訪談"}, meeting:{label:"會議記錄"}, qt:{label:"每日 QT"}, cal:{label:"行事曆"}
 };
 const TEMPLATES = {
   counsel:"## 背景\n\n## 主要議題\n\n## 我的回應與經文\n\n## 後續關懷\n- \n\n## 代禱事項\n- ",
@@ -94,8 +93,7 @@ const WD = ["日","一","二","三","四","五","六"];
 const state = { entries:new Map(), loaded:false, view:"month", cursor:new Date(), sel:null, q:"", on:new Set(Object.keys(TYPES)) };
 function safeGet(k){ try{ return localStorage.getItem(k) }catch(e){ return null } }
 function safeSet(k,v){ try{ localStorage.setItem(k,v) }catch(e){} }
-{ const v = safeGet("view"); if (v && ["month","week","list"].includes(v)) state.view = v;
-  else if (matchMedia("(max-width:820px)").matches) state.view = "list";
+{ const v = safeGet("view2"); if (v && ["month","week","list"].includes(v)) state.view = v;
   try{ JSON.parse(safeGet("off")||"[]").forEach(t=>state.on.delete(t)) }catch(e){} }
 
 const $ = s => document.querySelector(s);
@@ -200,20 +198,21 @@ function render(){
 function step(dir){
   const c = state.cursor;
   state.cursor = state.view==="month" ? new Date(c.getFullYear(), c.getMonth()+dir, 1) : addDays(c, 7*dir);
-  if (state.view==="list"){ state.view="month"; safeSet("view","month") }
+  if (state.view==="list"){ state.view="month"; safeSet("view2","month") }
   render();
 }
 $("#btn-prev").onclick = ()=>step(-1);
 $("#btn-next").onclick = ()=>step(1);
 $("#btn-today").onclick = ()=>{ state.cursor = new Date(); state.sel = todayStr(); render() };
-document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{ state.view=b.dataset.view; safeSet("view",state.view); render() });
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>{ state.view=b.dataset.view; safeSet("view2",state.view); render() });
 let qt; $("#q").addEventListener("input", ev=>{ clearTimeout(qt); qt=setTimeout(()=>{ state.q=ev.target.value; if(state.q && state.view!=="list") state.view="list"; render() },200) });
 
 /* ---------- data ---------- */
 async function load(){
-  const [a, b] = await Promise.all([
+  const [a, b, c] = await Promise.all([
     sb.from("assistant_entries").select("id,type,date,time,title,people,summary,link,source"),
-    sb.from("qt_history").select("id,qt_date,reference,big_idea,created_at").order("created_at",{ascending:false}).limit(2000)
+    sb.from("qt_history").select("id,qt_date,reference,big_idea,created_at").order("created_at",{ascending:false}).limit(2000),
+    sb.from("assistant_agenda").select("id,date,time,title,calendar").eq("source","calendar").gte("date", ymd(addDays(new Date(),-60)))
   ]);
   if (a.error){ status("記錄讀取失敗："+a.error.message, "warn"); return }
   const m = new Map(a.data.map(e=>[e.id, e]));
@@ -222,6 +221,8 @@ async function load(){
       if (m.has(id)) continue;   // 同一天只取最新一筆
       m.set(id, {id, type:"qt", date:r.qt_date, time:"", title:"QT｜"+(r.reference||""), people:"LINE 助理", summary:r.big_idea||"", link:"", source:"", qtRow:r.id}); }
   }
+  if (!c.error) for (const r of c.data){ const id = "cal-"+r.id;
+    m.set(id, {id, type:"cal", date:r.date, time:r.time||"", title:r.title, people:r.calendar||"", summary:"", link:"", source:""}); }
   state.entries = m; state.loaded = true; status(""); render();
 }
 function qtMarkdown(r){
@@ -256,6 +257,12 @@ function mdToNode(md){
 async function openDetail(id){
   const e = state.entries.get(id); if (!e) return;
   const d = parse(e.date);
+  if (e.type==="cal"){
+    sheet(e.type, el("div",{class:"sheet-head"}, el("span",{class:"grow",text:"行事曆"}), el("button",{class:"btn icon",type:"button","aria-label":"關閉",onclick:closeSheet},"✕")),
+      el("h2",{text:e.title}), el("div",{class:"meta"}, el("span",{text:`${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}（${WD[d.getDay()]}）${e.time?" "+e.time:" 全天"}`}), e.people?el("span",{text:"行事曆："+e.people}):null),
+      el("p",{class:"note",text:"這是從 Google 行事曆同步過來的行程，要修改請到 Google 行事曆，網站每天 6:30、12:30、17:30 會更新。"}));
+    return;
+  }
   const body = el("div",{}, el("p",{class:"note",text:"正在讀取全文…"}));
   const head = el("div",{class:"sheet-head"}, el("span",{class:"grow",text:TYPES[e.type]?.label||""}));
   if (EDITABLE.includes(e.type)){
@@ -358,34 +365,7 @@ async function loadAgenda(){
   $("#agenda-date").textContent = `${dt.getMonth()+1}/${dt.getDate()} 星期${"日一二三四五六"[dt.getDay()]}`;
   const {data, error} = await sb.from("assistant_agenda").select("*").eq("date", d);
   if (error){ $("#agenda").hidden = true; return }
-  agenda = data || []; renderAgenda(); loadUpcoming();
-}
-async function loadUpcoming(){
-  const e = addDays(new Date(), 30);
-  const {data, error} = await sb.from("assistant_agenda").select("date,time,title,calendar,source")
-    .gt("date", todayStr()).lte("date", ymd(e)).order("date").order("time");
-  const wrap = $("#upcoming-wrap");
-  if (error || !data){ wrap.hidden = true; return }
-  wrap.hidden = false;
-  $("#upcoming-sum").textContent = `未來 30 天行程（${data.length} 項）`;
-  const box = $("#upcoming"); box.replaceChildren();
-  if (!data.length){ const p=document.createElement("p"); p.className="a-empty"; p.textContent="未來 30 天沒有排定行程"; box.append(p); return }
-  const by = new Map(); data.forEach(a=>{ if(!by.has(a.date)) by.set(a.date, []); by.get(a.date).push(a) });
-  for (const [d, items] of by){
-    const dt = new Date(d + "T00:00:00");
-    const h = document.createElement("h3"); h.className = "up-day";
-    h.textContent = `${dt.getMonth()+1}/${dt.getDate()} 星期${"日一二三四五六"[dt.getDay()]}`;
-    const ul = document.createElement("ul"); ul.className = "up-list";
-    items.sort((a,b)=>(a.time||"").localeCompare(b.time||"")).forEach(a=>{
-      const li = document.createElement("li");
-      const t = document.createElement("span"); t.className = "a-time"; t.textContent = a.time || "全天";
-      const ti = document.createElement("span"); ti.className = "a-title"; ti.textContent = a.title;
-      li.append(t, ti);
-      if (a.calendar){ const c=document.createElement("span"); c.className="up-cal"; c.textContent=a.calendar; li.append(c) }
-      ul.append(li);
-    });
-    box.append(h, ul);
-  }
+  agenda = data || []; renderAgenda();
 }
 function agendaItem(a){
   const li = document.createElement("li");
