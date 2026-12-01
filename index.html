@@ -2,6 +2,10 @@
 <html lang="zh-Hant">
 <head>
 <meta charset="utf-8">
+<script>
+// 評比系統的「設定密碼／重設密碼」信件若被導到這裡，轉回評比後台處理（本站不使用這兩種信）
+if (/type=(recovery|signup)/.test(location.hash)) location.replace("/staff-review/admin.html" + location.hash);
+</script>
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <title>池牧師 AI 助理</title>
