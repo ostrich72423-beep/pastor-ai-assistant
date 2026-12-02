@@ -18,7 +18,7 @@ if (/type=(recovery|signup)/.test(location.hash)) location.replace("https://bb-s
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -59,6 +59,10 @@ if (/type=(recovery|signup)/.test(location.hash)) location.replace("https://bb-s
     <ul class="agenda-list" id="agenda-list"></ul>
     <form id="agenda-add" class="agenda-add"><input id="agenda-new" placeholder="＋ 加一項（例如：回電給某某）" aria-label="新增待辦"><button class="btn" type="submit">加入</button></form>
     <details id="agenda-done-wrap" hidden><summary id="agenda-done-sum"></summary><ul class="agenda-list done" id="agenda-done"></ul></details>
+  </section>
+  <section class="qtpost" id="qtpost" aria-labelledby="qtpost-h" hidden>
+    <div class="qtpost-head"><h2 id="qtpost-h">今日短文</h2><span class="note" id="qp-date"></span><select id="qp-pick" aria-label="選擇日期"></select></div>
+    <div id="qp-content"></div>
   </section>
   <div class="main">
     <aside class="rail">
@@ -407,9 +411,51 @@ $("#agenda-add").addEventListener("submit", async ev=>{
   if (error){ agenda = agenda.filter(o=>o!==a); renderAgenda(); status("新增失敗，請再試一次。","err") }
 });
 document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && !$("#main-app").hidden) loadAgenda() });
+/* ---------- 每日短文（IG 用） ---------- */
+let qpList = [];
+async function loadQtPosts(){
+  const {data, error} = await sb.from("assistant_qt_posts").select("date,title").order("date",{ascending:false}).limit(30);
+  if (error || !data?.length){ $("#qtpost").hidden = true; return }
+  qpList = data; $("#qtpost").hidden = false;
+  $("#qp-pick").replaceChildren(...data.map(r=>{ const d=parse(r.date); return el("option",{value:r.date,text:`${d.getMonth()+1}/${d.getDate()} ${r.title.split("｜")[0]}`}) }));
+  $("#qp-pick").onchange = ev=>showQtPost(ev.target.value);
+  showQtPost(data[0].date);
+}
+function b64Blob(b64){ const bin = atob(b64), u = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return new Blob([u],{type:"image/jpeg"}) }
+async function saveImage(img){
+  const blob = b64Blob(img.data), file = new File([blob], img.name, {type:"image/jpeg"});
+  try{
+    if (navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file]}); return }
+  }catch(e){ if (e.name==="AbortError") return }
+  const a = el("a",{href:URL.createObjectURL(blob),download:img.name}); document.body.append(a); a.click(); a.remove();
+  toast("已下載；手機上也可以長按圖片存到相簿");
+}
+async function copyText(t, btn){
+  try{ await navigator.clipboard.writeText(t) }
+  catch(e){ const ta = el("textarea",{style:"position:fixed;opacity:0"}); ta.value=t; document.body.append(ta); ta.select(); document.execCommand("copy"); ta.remove() }
+  const old = btn.textContent; btn.textContent = "已複製 ✓"; setTimeout(()=>btn.textContent=old, 1800);
+}
+async function showQtPost(date){
+  $("#qp-pick").value = date;
+  const d = parse(date); $("#qp-date").textContent = date===todayStr() ? "今天" : `${d.getMonth()+1}/${d.getDate()}（${WD[d.getDay()]}）`;
+  const box = $("#qp-content"); box.replaceChildren(el("p",{class:"note",text:"讀取中…"}));
+  const {data, error} = await sb.from("assistant_qt_posts").select("*").eq("date", date).single();
+  if (error){ box.replaceChildren(el("p",{class:"note",text:"讀取失敗，請稍後再試。"})); return }
+  const caption = (data.title ? data.title + "\n\n" : "") + data.body;
+  const imgs = (data.images||[]).map(img=>el("div",{class:"qp-img"},
+    el("img",{src:"data:image/jpeg;base64,"+img.data,alt:img.label+"經文圖",loading:"lazy"}),
+    el("span",{class:"lbl",text:img.label}),
+    el("button",{class:"btn",type:"button",onclick:()=>saveImage(img)},"存這張圖")));
+  const body = el("div",{class:"qp-body",text:data.body});
+  const more = el("button",{class:"btn",type:"button",onclick:()=>{ body.classList.toggle("open"); more.textContent = body.classList.contains("open")?"收起":"展開全文" }},"展開全文");
+  const copy = el("button",{class:"btn primary",type:"button"},"複製全文（含標題）");
+  copy.onclick = ()=>copyText(caption, copy);
+  box.replaceChildren(el("div",{class:"qp-title",text:data.title}), el("div",{class:"qp-imgs"}, imgs), body,
+    el("div",{class:"qp-actions"}, copy, more, el("a",{class:"btn",href:"https://www.instagram.com/",target:"_blank",rel:"noopener"},"開啟 Instagram")));
+}
 function show(session){
   $("#login").hidden = !!session; $("#main-app").hidden = !session;
-  if (session){ $("#who").textContent = session.user.email; $("#pw-user").value = session.user.email; render(); load(); loadAgenda() }
+  if (session){ $("#who").textContent = session.user.email; $("#pw-user").value = session.user.email; render(); load(); loadAgenda(); loadQtPosts() }
 }
 sb.auth.getSession().then(({data})=>show(data.session));
 sb.auth.onAuthStateChange((ev, session)=>{ if (ev==="SIGNED_IN" || ev==="SIGNED_OUT") show(session) });
