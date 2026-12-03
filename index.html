@@ -18,7 +18,7 @@ if (/type=(recovery|signup)/.test(location.hash)) location.replace("https://bb-s
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Noto+Serif+TC:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
@@ -52,12 +52,13 @@ if (/type=(recovery|signup)/.test(location.hash)) location.replace("https://bb-s
       <button type="button" data-view="week" id="v-week">週</button>
       <button type="button" data-view="list" id="v-list">列表</button>
     </div>
+    <button class="btn" id="btn-new-cal" type="button">＋ 行程／待辦</button>
     <button class="btn primary" id="btn-new" type="button">＋ 新增記錄</button>
   </header>
   <section class="agenda" id="agenda" aria-labelledby="agenda-h">
     <div class="agenda-head"><h2 id="agenda-h">今天要做的事</h2><span id="agenda-date"></span><span id="agenda-count"></span></div>
     <ul class="agenda-list" id="agenda-list"></ul>
-    <form id="agenda-add" class="agenda-add"><input id="agenda-new" placeholder="＋ 加一項（例如：回電給某某）" aria-label="新增待辦"><button class="btn" type="submit">加入</button></form>
+    <form id="agenda-add" class="agenda-add"><input id="agenda-new" placeholder="＋ 加一項待辦（會寫進 Google 行事曆）" aria-label="新增待辦"><button class="btn" type="submit">加入</button></form>
     <details id="agenda-done-wrap" hidden><summary id="agenda-done-sum"></summary><ul class="agenda-list done" id="agenda-done"></ul></details>
   </section>
   <section class="qtpost" id="qtpost" aria-labelledby="qtpost-h" hidden>
@@ -220,7 +221,7 @@ async function load(){
   const [a, b, c] = await Promise.all([
     sb.from("assistant_entries").select("id,type,date,time,title,people,summary,link,source"),
     sb.from("qt_history").select("id,qt_date,reference,big_idea,created_at").order("created_at",{ascending:false}).limit(2000),
-    sb.from("assistant_agenda").select("id,date,time,title,calendar").eq("source","calendar").gte("date", ymd(addDays(new Date(),-60)))
+    sb.from("assistant_agenda").select("id,date,time,end_time,title,calendar,calendar_id,event_id,source,pending").in("source",["calendar","site"]).gte("date", ymd(addDays(new Date(),-60)))
   ]);
   if (a.error){ status("記錄讀取失敗："+a.error.message, "warn"); return }
   const m = new Map(a.data.map(e=>[e.id, e]));
@@ -229,8 +230,9 @@ async function load(){
       if (m.has(id)) continue;   // 同一天只取最新一筆
       m.set(id, {id, type:"qt", date:r.qt_date, time:"", title:"QT｜"+(r.reference||""), people:"LINE 助理", summary:r.big_idea||"", link:"", source:"", qtRow:r.id}); }
   }
-  if (!c.error) for (const r of c.data){ const id = "cal-"+r.id;
-    m.set(id, {id, type:"cal", date:r.date, time:r.time||"", title:r.title, people:r.calendar||"", summary:"", link:"", source:""}); }
+  calRows = c.error ? [] : c.data;
+  for (const r of calRows){ if (r.pending==="delete") continue; const id = "cal-"+r.id;
+    m.set(id, {id, type:"cal", date:r.date, time:r.time||"", title:r.title+(r.pending==="failed"?"（同步失敗）":r.pending?"（待同步）":""), people:r.calendar||"", summary:"", link:"", source:"", row:r}); }
   state.entries = m; state.loaded = true; status(""); render();
 }
 function qtMarkdown(r){
@@ -251,6 +253,97 @@ async function fetchBody(e){
 /* ---------- detail sheet ---------- */
 function closeSheet(){ document.querySelector(".scrim")?.remove() }
 document.addEventListener("keydown", ev=>{ if (ev.key==="Escape") closeSheet() });
+/* ---------- 行程／待辦：網站改動寫回 Google 行事曆 ---------- */
+let calRows = [];
+const MAIN_CAL = "ostrich72423@gmail.com";
+function calNote(r){
+  const t = r.pending==="failed" ? "這筆沒能寫進 Google 行事曆。可以按「修改」再送一次，或刪除。"
+    : r.pending ? "已記下，Mac mini 會在 15 分鐘內寫進 Google 行事曆。"
+    : "這筆會和 Google 行事曆雙向同步：在這裡修改或刪除，15 分鐘內會寫回 Google。";
+  return el("p",{class:"note",text:t});
+}
+function calChoices(){
+  const m = new Map([[MAIN_CAL,{name:"主行事曆",id:""}]]);
+  for (const r of calRows) if (r.calendar && !m.has(r.calendar) && r.calendar!=="Notion") m.set(r.calendar,{name:r.calendar,id:r.calendar_id||""});
+  for (const r of calRows) if (r.calendar && r.calendar_id && m.has(r.calendar)) m.get(r.calendar).id = r.calendar_id;
+  return m;
+}
+async function queueChange(ch){
+  const {error} = await sb.from("assistant_cal_changes").insert(ch);
+  if (error) throw error;
+}
+function calDeleteBtn(r){
+  const del = el("button",{class:"btn danger",type:"button"},"刪除");
+  del.onclick = async ()=>{
+    if (del.dataset.arm!=="1"){ del.dataset.arm="1"; del.textContent="確定從 Google 行事曆刪除？再按一次"; return }
+    del.disabled = true;
+    try{
+      if (r.pending==="create"){   // 還沒寫進 Google：直接撤回
+        await sb.from("assistant_cal_changes").delete().eq("agenda_id", r.id).eq("status","pending");
+        const {error} = await sb.from("assistant_agenda").delete().eq("id", r.id); if (error) throw error;
+      } else {
+        await queueChange({op:"delete", agenda_id:r.id, event_id:r.event_id, calendar_id:r.calendar_id, calendar:r.calendar, date:r.date, title:r.title});
+        const q = r.event_id ? sb.from("assistant_agenda").update({pending:"delete"}).eq("event_id", r.event_id) : sb.from("assistant_agenda").update({pending:"delete"}).eq("id", r.id);
+        const {error} = await q; if (error) throw error;
+      }
+      closeSheet(); toast("已記下，15 分鐘內從 Google 行事曆刪除"); load(); loadAgenda();
+    }catch(err){ del.disabled=false; toast("刪除失敗："+(err.message||err)) }
+  };
+  return del;
+}
+function openCalEditor(r, preset){
+  const isNew = !r;
+  const kindTodo = isNew ? (preset?.kind==="todo") : /^待辦｜/.test(r.title);
+  const f = {};
+  f.kind = el("select",{id:"c-kind"}, el("option",{value:"event",text:"行程"}), el("option",{value:"todo",text:"待辦（全天）"}));
+  f.kind.value = kindTodo ? "todo" : "event";
+  f.title = el("input",{id:"c-title",type:"text",required:true,value:isNew?"":r.title.replace(/^待辦｜/,""),placeholder:"例如：和小組長吃午餐"});
+  f.date = el("input",{id:"c-date",type:"date",required:true,value:isNew?(preset?.date||state.sel||todayStr()):r.date});
+  f.time = el("input",{id:"c-time",type:"time",value:isNew?"":(r.time||"")});
+  f.end = el("input",{id:"c-end",type:"time",value:isNew?"":(r.end_time||"")});
+  const cals = calChoices();
+  f.cal = el("select",{id:"c-cal"}, [...cals.entries()].map(([k,v])=>el("option",{value:k,text:v.name})));
+  f.cal.value = isNew ? MAIN_CAL : (cals.has(r.calendar) ? r.calendar : MAIN_CAL);
+  if (!isNew) f.cal.disabled = true;   // 改行事曆要在 Google 上搬，先不開放
+  const timeRow = el("div",{class:"row"}, el("label",{for:"c-time"},"開始（空白＝全天）",f.time), el("label",{for:"c-end"},"結束（選填）",f.end));
+  const sync = ()=>{ timeRow.hidden = f.kind.value==="todo" }; f.kind.onchange = sync; sync();
+  const save = el("button",{class:"btn primary",type:"submit"}, isNew?"加入":"儲存變更");
+  const err = el("span",{class:"note"});
+  const form = el("form",{class:"ed"},
+    el("div",{class:"row"}, el("label",{for:"c-kind"},"類型",f.kind), el("label",{for:"c-cal"},"行事曆",f.cal)),
+    el("label",{for:"c-title"},"標題",f.title), el("label",{for:"c-date"},"日期",f.date), timeRow,
+    el("p",{class:"note",text:"儲存後 15 分鐘內寫進 Google 行事曆（Mac mini 要開著）。"}),
+    el("div",{class:"actions"}, err, el("button",{class:"btn",type:"button",onclick:closeSheet},"取消"), save));
+  form.addEventListener("submit", async ev=>{
+    ev.preventDefault();
+    const todo = f.kind.value==="todo";
+    const title = (todo?"待辦｜":"") + f.title.value.trim();
+    const time = todo ? "" : f.time.value, end = todo||!time ? "" : f.end.value;
+    if (end && end <= time){ err.textContent = "結束時間要晚於開始時間。"; return }
+    const c = cals.get(f.cal.value) || {id:""};
+    save.disabled = true; err.textContent = "儲存中…";
+    try{
+      if (isNew){
+        const id = "site-"+Date.now();
+        let x = await sb.from("assistant_agenda").insert({id, date:f.date.value, time, end_time:end, title, calendar:f.cal.value, calendar_id:c.id, source:"site", pending:"create"});
+        if (x.error) throw x.error;
+        await queueChange({op:"create", agenda_id:id, calendar_id:c.id, calendar:f.cal.value, date:f.date.value, time, end_time:end, title, kind:todo?"todo":"event"});
+      } else if (r.pending==="create"){   // 還沒寫進 Google：改暫存內容就好
+        let x = await sb.from("assistant_cal_changes").update({date:f.date.value, time, end_time:end, title, kind:todo?"todo":"event"}).eq("agenda_id", r.id).eq("status","pending");
+        if (x.error) throw x.error;
+        x = await sb.from("assistant_agenda").update({date:f.date.value, time, end_time:end, title}).eq("id", r.id); if (x.error) throw x.error;
+      } else {
+        await queueChange({op:r.event_id?"update":"create", agenda_id:r.id, event_id:r.event_id, calendar_id:r.calendar_id, calendar:r.calendar, date:f.date.value, time, end_time:end, title, kind:todo?"todo":"event"});
+        const x = await sb.from("assistant_agenda").update({date:f.date.value, time, end_time:end, title, pending:r.event_id?"update":"create"}).eq("id", r.id); if (x.error) throw x.error;
+      }
+      closeSheet(); toast("已記下，15 分鐘內寫進 Google 行事曆"); state.sel = f.date.value; load(); loadAgenda();
+    }catch(e2){ save.disabled=false; err.textContent = "儲存失敗："+(e2.message||e2) }
+  });
+  sheet("cal", el("div",{class:"sheet-head"}, el("span",{class:"grow",text:isNew?"新增行程／待辦":"修改行程"}), el("button",{class:"btn icon",type:"button","aria-label":"關閉",onclick:closeSheet},"✕")), form);
+  f.title.focus();
+}
+$("#btn-new-cal").onclick = ()=>openCalEditor(null);
+
 function sheet(type, ...kids){
   closeSheet();
   const s = el("div",{class:"scrim",onclick:ev=>{ if(ev.target===s) closeSheet() }}, el("div",{class:"sheet","data-type":type,role:"dialog","aria-modal":"true"}, ...kids));
@@ -268,7 +361,8 @@ async function openDetail(id){
   if (e.type==="cal"){
     sheet(e.type, el("div",{class:"sheet-head"}, el("span",{class:"grow",text:"行事曆"}), el("button",{class:"btn icon",type:"button","aria-label":"關閉",onclick:closeSheet},"✕")),
       el("h2",{text:e.title}), el("div",{class:"meta"}, el("span",{text:`${d.getFullYear()}/${d.getMonth()+1}/${d.getDate()}（${WD[d.getDay()]}）${e.time?" "+e.time:" 全天"}`}), e.people?el("span",{text:"行事曆："+e.people}):null),
-      el("p",{class:"note",text:"這是從 Google 行事曆同步過來的行程，要修改請到 Google 行事曆，網站每天 6:30、12:30、17:30 會更新。"}));
+      calNote(e.row),
+      el("div",{class:"actions",style:"display:flex;gap:8px;justify-content:flex-end;margin-top:12px"}, calDeleteBtn(e.row), el("button",{class:"btn primary",type:"button",onclick:()=>openCalEditor(e.row)},"修改")));
     return;
   }
   const body = el("div",{}, el("p",{class:"note",text:"正在讀取全文…"}));
@@ -373,7 +467,7 @@ async function loadAgenda(){
   $("#agenda-date").textContent = `${dt.getMonth()+1}/${dt.getDate()} 星期${"日一二三四五六"[dt.getDay()]}`;
   const {data, error} = await sb.from("assistant_agenda").select("*").eq("date", d);
   if (error){ $("#agenda").hidden = true; return }
-  agenda = data || []; renderAgenda();
+  agenda = (data || []).filter(a=>a.pending!=="delete"); renderAgenda();
 }
 function agendaItem(a){
   const li = document.createElement("li");
@@ -383,8 +477,12 @@ function agendaItem(a){
     const {error} = await sb.from("assistant_agenda").update({done:a.done, updated_at:new Date().toISOString()}).eq("id", a.id);
     if (error){ a.done = !a.done; renderAgenda(); status("勾選沒有存到，請再試一次。","err") } };
   const t = document.createElement("span"); t.className = "a-time"; t.textContent = a.time || "全天";
-  const ti = document.createElement("span"); ti.className = "a-title"; ti.textContent = a.title;
+  const ti = document.createElement("span"); ti.className = "a-title"; ti.textContent = a.title + (a.pending==="failed"?"（同步失敗）":a.pending?"（待同步）":"");
   lab.append(cb, t, ti); li.append(lab);
+  if (a.source !== "manual"){
+    const ed = document.createElement("button"); ed.type = "button"; ed.className = "a-del"; ed.textContent = "✎"; ed.setAttribute("aria-label","修改或刪除這一項");
+    ed.onclick = ()=>openDetail("cal-"+a.id); li.append(ed);
+  }
   if (a.source === "manual"){
     const x = document.createElement("button"); x.type = "button"; x.className = "a-del"; x.textContent = "×"; x.setAttribute("aria-label","刪除這一項");
     x.onclick = async ()=>{ agenda = agenda.filter(o=>o!==a); renderAgenda(); await sb.from("assistant_agenda").delete().eq("id", a.id) };
@@ -405,10 +503,13 @@ function renderAgenda(){
 $("#agenda-add").addEventListener("submit", async ev=>{
   ev.preventDefault();
   const title = $("#agenda-new").value.trim(); if (!title) return;
-  const a = {id:"manual-"+Date.now(), date:todayStr(), time:"", title, calendar:"", source:"manual", done:false};
+  const id = "site-"+Date.now(), full = "待辦｜"+title;
+  const a = {id, date:todayStr(), time:"", end_time:"", title:full, calendar:MAIN_CAL, calendar_id:"", source:"site", pending:"create", done:false};
   agenda.push(a); $("#agenda-new").value = ""; renderAgenda();
   const {error} = await sb.from("assistant_agenda").insert(a);
-  if (error){ agenda = agenda.filter(o=>o!==a); renderAgenda(); status("新增失敗，請再試一次。","err") }
+  if (error){ agenda = agenda.filter(o=>o!==a); renderAgenda(); status("新增失敗，請再試一次。","err"); return }
+  const r2 = await sb.from("assistant_cal_changes").insert({op:"create", agenda_id:id, calendar:MAIN_CAL, date:a.date, title:full, kind:"todo"});
+  if (r2.error) status("待辦已存在網站，但沒排進 Google 同步："+r2.error.message,"err"); else load();
 });
 document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && !$("#main-app").hidden) loadAgenda() });
 /* ---------- 每日短文（IG 用） ---------- */
