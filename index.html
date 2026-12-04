@@ -547,12 +547,19 @@ async function showQtPost(date){
     el("img",{src:"data:image/jpeg;base64,"+img.data,alt:img.label+"經文圖",loading:"lazy"}),
     el("span",{class:"lbl",text:img.label}),
     el("button",{class:"btn",type:"button",onclick:()=>saveImage(img)},"存這張圖")));
+  // 主題、經文、內文放在一起；三張圖放在最下面
+  const [topic, ref] = (data.title||"").split("｜");
   const body = el("div",{class:"qp-body",text:data.body});
-  const more = el("button",{class:"btn",type:"button",onclick:()=>{ body.classList.toggle("open"); more.textContent = body.classList.contains("open")?"收起":"展開全文" }},"展開全文");
   const copy = el("button",{class:"btn primary",type:"button"},"複製全文（含標題）");
   copy.onclick = ()=>copyText(caption, copy);
-  box.replaceChildren(el("div",{class:"qp-title",text:data.title}), el("div",{class:"qp-imgs"}, imgs), body,
-    el("div",{class:"qp-actions"}, copy, more, el("a",{class:"btn",href:"https://www.instagram.com/",target:"_blank",rel:"noopener"},"開啟 Instagram")));
+  box.replaceChildren(
+    el("div",{class:"qp-text"},
+      el("div",{class:"qp-title",text:topic||""}),
+      ref ? el("div",{class:"qp-ref",text:ref}) : "",
+      body,
+      el("div",{class:"qp-actions"}, copy, el("a",{class:"btn",href:"https://www.instagram.com/",target:"_blank",rel:"noopener"},"開啟 Instagram"))),
+    imgs.length ? el("div",{class:"qp-imgs-h",text:"經文圖（挑一張）"}) : "",
+    el("div",{class:"qp-imgs"}, imgs));
 }
 function show(session){
   $("#login").hidden = !!session; $("#main-app").hidden = !session;
