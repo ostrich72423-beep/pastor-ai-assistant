@@ -69,6 +69,7 @@ if (/type=(recovery|signup)/.test(location.hash)) location.replace("https://bb-s
     <aside class="rail">
       <input class="search" id="q" type="search" placeholder="搜尋標題、人名、經文…" aria-label="搜尋">
       <div><h3>類別</h3><div class="cats" id="cats"></div></div>
+      <div id="cal-filter-wrap" hidden><h3>Google 行事曆</h3><div class="cats" id="cal-cats"></div></div>
       <p class="note">協談與訪談屬私密內容，建議人名用代稱或縮寫。只有白名單帳號登入後才看得到資料。</p>
       <p class="who"><span id="who"></span> · <button class="more" id="btn-pw" type="button" style="padding:0;text-decoration:underline">設定密碼</button> · <button class="more" id="btn-logout" type="button" style="padding:0;text-decoration:underline">登出</button></p>
       <form id="pw-form" hidden style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0">
@@ -99,11 +100,12 @@ const TEMPLATES = {
 };
 const EDITABLE = ["counsel","interview","meeting","sermon"];
 const WD = ["日","一","二","三","四","五","六"];
-const state = { entries:new Map(), loaded:false, view:"month", cursor:new Date(), sel:null, q:"", on:new Set(Object.keys(TYPES)) };
+const state = { entries:new Map(), loaded:false, view:"month", cursor:new Date(), sel:null, q:"", on:new Set(Object.keys(TYPES)), calFilterOff:new Set() };
 function safeGet(k){ try{ return localStorage.getItem(k) }catch(e){ return null } }
 function safeSet(k,v){ try{ localStorage.setItem(k,v) }catch(e){} }
 { const v = safeGet("view2"); if (v && ["month","week","list"].includes(v)) state.view = v;
-  try{ JSON.parse(safeGet("off")||"[]").forEach(t=>state.on.delete(t)) }catch(e){} }
+  try{ JSON.parse(safeGet("off")||"[]").forEach(t=>state.on.delete(t)) }catch(e){}
+  try{ JSON.parse(safeGet("calOff")||"[]").forEach(t=>state.calFilterOff.add(t)) }catch(e){} }
 
 const $ = s => document.querySelector(s);
 function el(tag, attrs={}, ...kids){
@@ -126,6 +128,7 @@ const todayStr = () => ymd(new Date());
 function visible(){
   const q = state.q.trim().toLowerCase();
   return [...state.entries.values()].filter(e => state.on.has(e.type) &&
+    (e.type !== "cal" || !state.calFilterOff.has(e.people)) &&
     (!q || [e.title,e.people,e.summary].join(" ").toLowerCase().includes(q)))
     .sort((a,b)=> (a.date+(a.time||"")).localeCompare(b.date+(b.time||"")));
 }
@@ -140,6 +143,23 @@ function renderCats(){
       on ? state.on.delete(t) : state.on.add(t);
       safeSet("off", JSON.stringify(Object.keys(TYPES).filter(x=>!state.on.has(x)))); render();
     }}, el("span",{class:"box",text:on?"✓":""}), info.label, el("span",{class:"n",text:String(counts[t]||0)})));
+  }
+}
+function renderCalFilter(){
+  const wrap = $("#cal-filter-wrap"), box = $("#cal-cats");
+  if (!calRows.length){ wrap.hidden = true; return }
+  wrap.hidden = false; box.replaceChildren();
+  const counts = {};
+  for (const e of state.entries.values()) if (e.type==="cal" && e.people) counts[e.people]=(counts[e.people]||0)+1;
+  const cals = calChoices();
+  for (const [k, info] of cals){
+    if (!counts[k]) continue;
+    const on = !state.calFilterOff.has(k);
+    box.append(el("button",{class:"cat",type:"button","aria-pressed":String(on),onclick:()=>{
+      on ? state.calFilterOff.add(k) : state.calFilterOff.delete(k);
+      safeSet("calOff", JSON.stringify([...state.calFilterOff]));
+      render();
+    }}, el("span",{class:"box",text:on?"✓":""}), info.name, el("span",{class:"n",text:String(counts[k]||0)})));
   }
 }
 function chip(e){ return el("button",{class:"chip",type:"button","data-type":e.type,title:e.title,onclick:ev=>{ev.stopPropagation();openDetail(e.id)}}, (e.time?e.time+" ":"")+e.title) }
@@ -197,7 +217,7 @@ function renderList(list){
 }
 function emptyNote(t,s){ return el("div",{class:"empty"}, el("b",{text:t}), s) }
 function render(){
-  renderCats();
+  renderCats(); renderCalFilter();
   for (const v of ["month","week","list"]) $("#v-"+v).setAttribute("aria-pressed", String(state.view===v));
   const list = visible();
   const nodes = (state.loaded && state.entries.size===0) ? [emptyNote("還沒有任何記錄","按右上角「＋ 新增記錄」，貼上協談、訪談或會議內容。")]
