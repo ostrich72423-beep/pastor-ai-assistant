@@ -64,8 +64,11 @@ if (/type=(recovery|signup)/.test(location.hash)) location.replace("https://bb-s
     <details id="agenda-done-wrap" hidden><summary id="agenda-done-sum"></summary><ul class="agenda-list done" id="agenda-done"></ul></details>
   </section>
   <section class="qtpost" id="qtpost" aria-labelledby="qtpost-h" hidden>
-    <div class="qtpost-head"><h2 id="qtpost-h">今日短文</h2><span class="note" id="qp-date"></span><select id="qp-pick" aria-label="選擇日期"></select></div>
-    <div id="qp-content"></div>
+    <details id="qtpost-details">
+      <summary class="qtpost-head"><h2 id="qtpost-h">今日短文</h2><span class="qtpost-hint">點開</span></summary>
+      <div class="qtpost-toolbar"><span class="note" id="qp-date"></span><select id="qp-pick" aria-label="選擇日期"></select></div>
+      <div id="qp-content"></div>
+    </details>
   </section>
   <div class="main">
     <aside class="rail">
@@ -535,14 +538,17 @@ $("#agenda-add").addEventListener("submit", async ev=>{
 });
 document.addEventListener("visibilitychange", ()=>{ if (!document.hidden && !$("#main-app").hidden) loadAgenda() });
 /* ---------- 每日短文（IG 用） ---------- */
-let qpList = [];
+let qpList = [], qpLoaded = false;
 async function loadQtPosts(){
   const {data, error} = await sb.from("assistant_qt_posts").select("date,title").order("date",{ascending:false}).limit(30);
   if (error || !data?.length){ $("#qtpost").hidden = true; return }
   qpList = data; $("#qtpost").hidden = false;
   $("#qp-pick").replaceChildren(...data.map(r=>{ const d=parse(r.date); return el("option",{value:r.date,text:`${d.getMonth()+1}/${d.getDate()} ${r.title.split("｜")[0]}`}) }));
   $("#qp-pick").onchange = ev=>showQtPost(ev.target.value);
-  showQtPost(data[0].date);
+  // 點開才載入全文
+  $("#qtpost-details").addEventListener("toggle", function(){
+    if (this.open && !qpLoaded && qpList.length){ qpLoaded = true; showQtPost(qpList[0].date) }
+  });
 }
 function b64Blob(b64){ const bin = atob(b64), u = new Uint8Array(bin.length); for (let i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return new Blob([u],{type:"image/jpeg"}) }
 async function saveImage(img){
